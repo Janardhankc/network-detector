@@ -495,7 +495,7 @@ private fun DeviceCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = device.displayName,
+                        text = device.effectiveName,
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                         maxLines = 1,
@@ -506,6 +506,10 @@ private fun DeviceCard(
                         MonoPill(text = "YOU", bgColor = EmeraldContainer, textColor = EmeraldOnline)
                     } else if (device.isGateway) {
                         MonoPill(text = "GW", bgColor = CyanContainer, textColor = CyanPrimary)
+                    } else if (device.isNewDevice) {
+                        MonoPill(text = "NEW", bgColor = AmberContainer, textColor = AmberWarn)
+                    } else if (device.isTrusted) {
+                        MonoPill(text = "OK", bgColor = EmeraldContainer, textColor = EmeraldOnline)
                     }
                 }
                 Spacer(modifier = Modifier.height(2.dp))
@@ -518,7 +522,15 @@ private fun DeviceCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = CyanPrimary
                     )
-                    if (device.latencyMs != null) {
+                    if (!device.vendor.isNullOrBlank()) {
+                        Text(
+                            text = device.vendor,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (device.latencyMs != null) {
                         Text(
                             text = "${device.latencyMs} ms",
                             style = MaterialTheme.typography.labelSmall,

@@ -24,10 +24,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.NetworkCheck
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,12 +72,14 @@ import com.example.ui.components.MonoPill
 import com.example.ui.components.RiskBadge
 import com.example.ui.components.deviceTypeColor
 import com.example.ui.components.deviceTypeIcon
+import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberWarn
 import com.example.ui.theme.BlueContainer
 import com.example.ui.theme.CoralAlert
 import com.example.ui.theme.CyanContainer
 import com.example.ui.theme.CyanPrimary
 import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.EmeraldContainer
 import com.example.ui.theme.EmeraldOnline
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.SlateBorder
@@ -83,6 +91,9 @@ import com.example.ui.theme.TextTertiary
 import com.example.ui.theme.VioletContainer
 import com.example.ui.theme.VioletService
 
+private val WEB_PORTS = setOf(80, 81, 443, 3000, 4443, 5000, 5001, 8000, 8008, 8080, 8081, 8090, 8123, 8443, 8888, 9000, 9090, 9443, 32400)
+private val HTTPS_PORTS = setOf(443, 4443, 5001, 8443, 9443)
+
 @Composable
 fun DeviceDetailScreen(
     device: NetworkDevice?,
@@ -92,11 +103,17 @@ fun DeviceDetailScreen(
     onDeepScan: () -> Unit,
     onStopPortScan: () -> Unit,
     onCheckCustomPort: (String) -> Unit,
+    onRenameDevice: (String) -> Unit,
+    onToggleTrust: () -> Unit,
+    onOpenWebUrl: (String) -> Unit,
+    onOpenDiagnostics: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
 
     var customPortInput by rememberSaveable { mutableStateOf("") }
+    var showRenameDialog by rememberSaveable { mutableStateOf(false) }
+    var renameDraft by rememberSaveable { mutableStateOf("") }
 
     if (device == null) {
         Box(
@@ -111,6 +128,41 @@ fun DeviceDetailScreen(
             }
         }
         return
+    }
+
+    if (showRenameDialog) {
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            containerColor = SlateSurfaceElevated,
+            title = { Text("Rename Device", color = TextPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text("Custom Label (e.g. Living Room TV)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_device_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRenameDevice(renameDraft)
+                        showRenameDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CyanPrimary, contentColor = ObsidianBg),
+                    modifier = Modifier.testTag("rename_device_save_button")
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel", color = TextSecondary) }
+            }
+        )
     }
 
     val accent = deviceTypeColor(device.deviceType)
@@ -158,7 +210,7 @@ fun DeviceDetailScreen(
                     Spacer(modifier = Modifier.width(4.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = device.displayName,
+                            text = device.effectiveName,
                             style = MaterialTheme.typography.headlineSmall,
                             color = TextPrimary,
                             maxLines = 1,
@@ -170,12 +222,68 @@ fun DeviceDetailScreen(
                             color = accent
                         )
                     }
+                    IconButton(
+                        onClick = {
+                            renameDraft = device.customLabel ?: device.displayName
+                            showRenameDialog = true
+                        },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("rename_device_button")
+                    ) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Rename device", tint = CyanPrimary)
+                    }
                 }
             }
 
             // Device Identity Card
             item {
                 DeviceIdentityCard(device = device, accent = accent)
+            }
+
+            // Quick Actions: Trust Toggle + Ping Diagnostics
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onToggleTrust,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("toggle_trust_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.VerifiedUser,
+                            contentDescription = null,
+                            tint = if (device.isTrusted) EmeraldOnline else AmberWarn,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (device.isTrusted) "Trusted Host" else "Mark Trusted",
+                            color = if (device.isTrusted) EmeraldOnline else AmberWarn,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { onOpenDiagnostics(device.ip) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("device_diagnostics_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.NetworkCheck,
+                            contentDescription = null,
+                            tint = ElectricBlue,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Ping / Tools", color = ElectricBlue, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
             }
 
             // KPI Metrics
@@ -336,7 +444,11 @@ fun DeviceDetailScreen(
                     items = device.openPorts,
                     key = { it.port }
                 ) { port ->
-                    OpenPortCard(port = port)
+                    OpenPortCard(
+                        hostIp = device.ip,
+                        port = port,
+                        onOpenWebUrl = onOpenWebUrl
+                    )
                 }
             }
 
@@ -481,7 +593,7 @@ private fun DeviceIdentityCard(
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = device.displayName,
+                    text = device.effectiveName,
                     style = MaterialTheme.typography.titleLarge,
                     color = TextPrimary
                 )
@@ -491,7 +603,9 @@ private fun DeviceIdentityCard(
                     color = TextSecondary
                 )
             }
-            if (device.latencyMs != null) {
+            if (device.isNewDevice) {
+                MonoPill(text = "NEW", bgColor = AmberContainer, textColor = AmberWarn)
+            } else if (device.latencyMs != null) {
                 MonoPill(text = "${device.latencyMs} ms", bgColor = CyanContainer, textColor = CyanPrimary)
             }
         }
@@ -499,6 +613,9 @@ private fun DeviceIdentityCard(
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             InfoLine("IPv4 Address", device.ip, CyanPrimary)
             InfoLine("Hostname", device.hostname ?: "Not resolved", TextPrimary)
+            if (!device.vendor.isNullOrBlank()) {
+                InfoLine("Vendor (OUI)", device.vendor, EmeraldOnline)
+            }
             InfoLine("MAC / BSSID", device.macHint ?: "Protected by Android", TextSecondary)
             InfoLine(
                 "Role",
@@ -532,7 +649,14 @@ private fun InfoLine(label: String, value: String, valueColor: Color) {
 }
 
 @Composable
-private fun OpenPortCard(port: OpenPortInfo) {
+private fun OpenPortCard(
+    hostIp: String,
+    port: OpenPortInfo,
+    onOpenWebUrl: (String) -> Unit
+) {
+    val isWebPort = port.port in WEB_PORTS
+    val scheme = if (port.port in HTTPS_PORTS) "https" else "http"
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -598,15 +722,35 @@ private fun OpenPortCard(port: OpenPortInfo) {
             }
         }
 
-        Text(
-            text = port.advice,
-            style = MaterialTheme.typography.bodySmall,
-            color = when (port.risk) {
-                PortRisk.CRITICAL -> CoralAlert
-                PortRisk.HIGH -> AmberWarn
-                else -> TextTertiary
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = port.advice,
+                style = MaterialTheme.typography.bodySmall,
+                color = when (port.risk) {
+                    PortRisk.CRITICAL -> CoralAlert
+                    PortRisk.HIGH -> AmberWarn
+                    else -> TextTertiary
+                },
+                modifier = Modifier.weight(1f)
+            )
+            if (isWebPort) {
+                Spacer(modifier = Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { onOpenWebUrl("$scheme://$hostIp:${port.port}") },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("open_web_ui_${port.port}")
+                ) {
+                    Icon(Icons.Rounded.OpenInBrowser, contentDescription = null, tint = CyanPrimary, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Open UI", style = MaterialTheme.typography.labelSmall, color = CyanPrimary)
+                }
             }
-        )
+        }
     }
 }
 

@@ -6,11 +6,20 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ActiveConnectionInfo
 import com.example.data.AdvertisedService
 import com.example.data.AppScreen
+import com.example.data.DeviceRegistry
+import com.example.data.DiagnosticsEngine
+import com.example.data.DnsLookupResult
 import com.example.data.NetworkDevice
 import com.example.data.NetworkFilter
 import com.example.data.OpenPortInfo
+import com.example.data.OuiVendorLookup
+import com.example.data.PingSummary
 import com.example.data.PortCatalog
+import com.example.data.SavedSpeedTest
+import com.example.data.SpeedTestEngine
+import com.example.data.SpeedTestState
 import com.example.data.SubnetDeviceScanner
+import com.example.data.TracerouteHop
 import com.example.data.WifiNetworkInfo
 import com.example.data.WifiScanner
 import kotlinx.coroutines.Job
@@ -39,7 +48,21 @@ data class NetworkUiState(
     val portScanModeLabel: String = "",
     val customPortResult: String? = null,
     val isCheckingCustomPort: Boolean = false,
-    val lastScanTimestampMs: Long? = null
+    val lastScanTimestampMs: Long? = null,
+    // Analyzer state
+    val signalHistoryDbm: List<Int> = emptyList(),
+    // Speed test state
+    val speedTest: SpeedTestState = SpeedTestState(),
+    val lastSpeedTest: SavedSpeedTest? = null,
+    // Diagnostics state
+    val diagTarget: String = "8.8.8.8",
+    val isRunningDiag: Boolean = false,
+    val pingSummary: PingSummary? = null,
+    val tracerouteHops: List<TracerouteHop> = emptyList(),
+    val dnsResult: DnsLookupResult? = null,
+    // Wake-on-LAN state
+    val isSendingWol: Boolean = false,
+    val wolResultMessage: String? = null
 ) {
     val filteredNetworks: List<WifiNetworkInfo>
         get() = when (selectedFilter) {
@@ -54,32 +77,38 @@ data class NetworkUiState(
             val q = deviceSearchQuery.trim().lowercase()
             if (q.isEmpty()) return devices
             return devices.filter { d ->
-                d.displayName.lowercase().contains(q) ||
+                d.effectiveName.lowercase().contains(q) ||
+                    d.displayName.lowercase().contains(q) ||
                     d.ip.contains(q) ||
+                    (d.vendor?.lowercase()?.contains(q) == true) ||
                     d.deviceType.label.lowercase().contains(q) ||
                     d.openPorts.any { it.port.toString().contains(q) || it.serviceName.lowercase().contains(q) } ||
                     d.services.any { it.serviceName.lowercase().contains(q) }
             }
         }
 
-    val totalVisiblePorts: Int
-        get() = devices.sumOf { it.openPorts.size }
-
-    val totalAdvertisedServices: Int
-        get() = devices.sumOf { it.services.size }
+    val totalVisiblePorts: Int get() = devices.sumOf { it.openPorts.size }
+    val totalAdvertisedServices: Int get() = devices.sumOf { it.services.size }
+    val newDevicesCount: Int get() = devices.count { it.isNewDevice }
 }
 
 class NetworkViewModel(application: Application) : AndroidViewModel(application) {
 
     private val wifiScanner = WifiScanner(application)
     private val subnetScanner = SubnetDeviceScanner(application)
+    private val registry = DeviceRegistry(application)
+    private val speedTestEngine = SpeedTestEngine()
 
-    private val _uiState = MutableStateFlow(NetworkUiState())
+    private val _uiState = MutableStateFlow(
+        NetworkUiState(lastSpeedTest = registry.loadLastSpeedTest())
+    )
     val uiState: StateFlow<NetworkUiState> = _uiState.asStateFlow()
 
     private var subnetScanJob: Job? = null
     private var portScanJob: Job? = null
     private var wifiObserveJob: Job? = null
+    private var speedJob: Job? = null
+    private var diagJob: Job? = null
 
     init {
         wifiObserveJob = viewModelScope.launch {
@@ -111,8 +140,6 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         if (_uiState.value.hasPermissions && enabled) {
             triggerWifiScan()
         }
-
-        // Automatically scan LAN devices if connected and we haven't scanned yet
         if (active.hasActiveLan && _uiState.value.devices.isEmpty() && !_uiState.value.isScanningSubnet) {
             startSubnetScan()
         }
@@ -138,12 +165,38 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun sampleSignalStrength() {
+        val active = wifiScanner.readActiveConnection()
+        val rssi = active.rssiDbm
+        _uiState.update { state ->
+            val updatedHistory = if (rssi != null) {
+                (state.signalHistoryDbm + rssi).takeLast(30)
+            } else {
+                state.signalHistoryDbm
+            }
+            state.copy(
+                activeConnection = active,
+                signalHistoryDbm = updatedHistory
+            )
+        }
+    }
+
     fun selectFilter(filter: NetworkFilter) {
         _uiState.update { it.copy(selectedFilter = filter) }
     }
 
     fun updateDeviceSearchQuery(query: String) {
         _uiState.update { it.copy(deviceSearchQuery = query) }
+    }
+
+    fun selectTopLevelTab(tab: AppScreen) {
+        _uiState.update {
+            it.copy(
+                currentScreen = tab,
+                backStack = emptyList(),
+                customPortResult = null
+            )
+        }
     }
 
     fun openNetwork(networkId: String) {
@@ -171,6 +224,20 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun openDiagnosticsForHost(host: String) {
+        _uiState.update {
+            it.copy(
+                diagTarget = host,
+                currentScreen = AppScreen.Tools,
+                backStack = emptyList(),
+                pingSummary = null,
+                tracerouteHops = emptyList(),
+                dnsResult = null
+            )
+        }
+        runPing(host)
+    }
+
     fun navigateBack(): Boolean {
         val stack = _uiState.value.backStack
         if (stack.isEmpty()) return false
@@ -186,6 +253,47 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         return true
+    }
+
+    private fun enrichDevice(device: NetworkDevice): NetworkDevice {
+        val vendor = device.vendor ?: OuiVendorLookup.lookup(device.macHint)
+        val customLabel = registry.getLabel(device.ip, device.macHint)
+        val isTrusted = device.isLocalDevice || device.isGateway || registry.isTrusted(device.ip, device.macHint)
+        val wasSeen = registry.wasSeenBefore(device.ip, device.macHint)
+        registry.markSeen(device.ip, device.macHint)
+        val isNew = !device.isLocalDevice && !device.isGateway && !isTrusted && !wasSeen
+        return device.copy(
+            vendor = vendor,
+            customLabel = customLabel,
+            isTrusted = isTrusted,
+            isNewDevice = isNew
+        )
+    }
+
+    fun renameDevice(ip: String, newLabel: String) {
+        val target = _uiState.value.devices.firstOrNull { it.ip == ip } ?: return
+        registry.setLabel(ip, target.macHint, newLabel)
+        val clean = newLabel.trim().takeIf { it.isNotEmpty() }
+        _uiState.update { state ->
+            state.copy(
+                devices = state.devices.map { d ->
+                    if (d.ip == ip) d.copy(customLabel = clean) else d
+                }
+            )
+        }
+    }
+
+    fun toggleTrustDevice(ip: String) {
+        val target = _uiState.value.devices.firstOrNull { it.ip == ip } ?: return
+        val newTrust = !target.isTrusted
+        registry.setTrusted(ip, target.macHint, newTrust)
+        _uiState.update { state ->
+            state.copy(
+                devices = state.devices.map { d ->
+                    if (d.ip == ip) d.copy(isTrusted = newTrust, isNewDevice = if (newTrust) false else d.isNewDevice) else d
+                }
+            )
+        }
     }
 
     fun startSubnetScan() {
@@ -220,7 +328,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                         }
                     },
                     onDeviceFound = { device ->
-                        mergeDiscoveredDevice(device)
+                        mergeDiscoveredDevice(enrichDevice(device))
                     }
                 )
             } finally {
@@ -253,7 +361,9 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                     .distinctBy { "${it.serviceName}:${it.port}" }
                 currentList[existingIdx] = existing.copy(
                     displayName = if (existing.displayName.startsWith("Device ") && !incoming.displayName.startsWith("Device ")) incoming.displayName else existing.displayName,
+                    customLabel = existing.customLabel ?: incoming.customLabel,
                     hostname = incoming.hostname ?: existing.hostname,
+                    vendor = existing.vendor ?: incoming.vendor,
                     latencyMs = incoming.latencyMs ?: existing.latencyMs,
                     openPorts = mergedPorts,
                     services = mergedServices
@@ -264,6 +374,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
             val sorted = currentList.sortedWith(
                 compareByDescending<NetworkDevice> { it.isGateway }
                     .thenByDescending { it.isLocalDevice }
+                    .thenByDescending { it.isNewDevice }
                     .thenByDescending { it.openPorts.size }
                     .thenBy { ipSortKey(it.ip) }
             )
@@ -297,7 +408,6 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                     services = updatedServices
                 )
             } else {
-                // Immediately surface mDNS hosts even if TCP probes did not hit them yet
                 val inferredType = SubnetDeviceScanner.inferDeviceType(
                     isGateway = false,
                     isLocal = false,
@@ -309,23 +419,26 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                     "Device ${service.hostIp.substringAfterLast(".")}"
                 }
                 currentList.add(
-                    NetworkDevice(
-                        ip = service.hostIp,
-                        displayName = friendlyName,
-                        hostname = null,
-                        macHint = "Protected by Android",
-                        deviceType = inferredType,
-                        isGateway = state.activeConnection?.gatewayIp == service.hostIp,
-                        isLocalDevice = state.activeConnection?.localIp == service.hostIp,
-                        latencyMs = null,
-                        openPorts = emptyList(),
-                        services = listOf(service)
+                    enrichDevice(
+                        NetworkDevice(
+                            ip = service.hostIp,
+                            displayName = friendlyName,
+                            hostname = null,
+                            macHint = "Protected by Android",
+                            deviceType = inferredType,
+                            isGateway = state.activeConnection?.gatewayIp == service.hostIp,
+                            isLocalDevice = state.activeConnection?.localIp == service.hostIp,
+                            latencyMs = null,
+                            openPorts = emptyList(),
+                            services = listOf(service)
+                        )
                     )
                 )
             }
             val sorted = currentList.sortedWith(
                 compareByDescending<NetworkDevice> { it.isGateway }
                     .thenByDescending { it.isLocalDevice }
+                    .thenByDescending { it.isNewDevice }
                     .thenByDescending { it.openPorts.size }
                     .thenBy { ipSortKey(it.ip) }
             )
@@ -428,12 +541,103 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    // --- Speed Test ---
+    fun runSpeedTest() {
+        speedJob?.cancel()
+        speedJob = viewModelScope.launch {
+            val saved = speedTestEngine.runSpeedTest { progressState ->
+                _uiState.update { it.copy(speedTest = progressState) }
+            }
+            if (saved != null) {
+                registry.saveLastSpeedTest(saved)
+                _uiState.update { it.copy(lastSpeedTest = saved) }
+            }
+        }
+    }
+
+    // --- Diagnostics ---
+    fun updateDiagTarget(target: String) {
+        _uiState.update { it.copy(diagTarget = target) }
+    }
+
+    fun runPing(host: String) {
+        diagJob?.cancel()
+        diagJob = viewModelScope.launch {
+            _uiState.update { it.copy(isRunningDiag = true, pingSummary = null) }
+            val summary = DiagnosticsEngine.runPing(host, count = 5) { partial ->
+                _uiState.update { state ->
+                    val current = state.pingSummary?.replies.orEmpty()
+                    state.copy(
+                        pingSummary = PingSummary(
+                            host = host,
+                            replies = current + partial,
+                            minMs = null,
+                            avgMs = null,
+                            maxMs = null,
+                            lossPercent = 0
+                        )
+                    )
+                }
+            }
+            _uiState.update { it.copy(isRunningDiag = false, pingSummary = summary) }
+        }
+    }
+
+    fun runTraceroute(host: String) {
+        diagJob?.cancel()
+        diagJob = viewModelScope.launch {
+            _uiState.update { it.copy(isRunningDiag = true, tracerouteHops = emptyList()) }
+            DiagnosticsEngine.runTraceroute(host) { hop ->
+                _uiState.update { state ->
+                    state.copy(tracerouteHops = state.tracerouteHops + hop)
+                }
+            }
+            _uiState.update { it.copy(isRunningDiag = false) }
+        }
+    }
+
+    fun runDnsLookup(query: String) {
+        diagJob?.cancel()
+        diagJob = viewModelScope.launch {
+            _uiState.update { it.copy(isRunningDiag = true, dnsResult = null) }
+            val res = DiagnosticsEngine.runDnsLookup(query)
+            _uiState.update { it.copy(isRunningDiag = false, dnsResult = res) }
+        }
+    }
+
+    // --- Wake-on-LAN ---
+    fun sendWakeOnLan(mac: String) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSendingWol = true, wolResultMessage = null) }
+            val broadcast = DiagnosticsEngine.computeBroadcastAddress(_uiState.value.activeConnection)
+            val result = DiagnosticsEngine.sendWakeOnLan(mac, broadcast)
+            _uiState.update {
+                it.copy(
+                    isSendingWol = false,
+                    wolResultMessage = result.getOrElse { err -> err.message ?: "Failed to send packet." }
+                )
+            }
+        }
+    }
+
+    // --- Report Export ---
+    fun buildTextReport(): String {
+        val s = _uiState.value
+        return DiagnosticsEngine.buildTextReport(s.activeConnection, s.networks, s.devices, s.lastSpeedTest)
+    }
+
+    fun buildCsvReport(): String {
+        return DiagnosticsEngine.buildCsvReport(_uiState.value.devices)
+    }
+
     override fun onCleared() {
         super.onCleared()
         subnetScanner.stopMdnsDiscovery()
         subnetScanJob?.cancel()
         portScanJob?.cancel()
         wifiObserveJob?.cancel()
+        speedJob?.cancel()
+        diagJob?.cancel()
     }
 
     private fun ipSortKey(ip: String): Int {

@@ -95,20 +95,28 @@ data class ActiveConnectionInfo(
 data class NetworkDevice(
     val ip: String,
     val displayName: String,
+    val customLabel: String? = null,
     val hostname: String?,
     val macHint: String?,
+    val vendor: String? = null,
     val deviceType: DeviceType,
     val isGateway: Boolean = false,
     val isLocalDevice: Boolean = false,
+    val isTrusted: Boolean = false,
+    val isNewDevice: Boolean = false,
     val latencyMs: Long? = null,
     val openPorts: List<OpenPortInfo> = emptyList(),
     val services: List<AdvertisedService> = emptyList(),
     val portScanComplete: Boolean = false,
     val lastSeenMs: Long = System.currentTimeMillis()
-)
+) {
+    val effectiveName: String get() = customLabel?.takeIf { it.isNotBlank() } ?: displayName
+}
 
 sealed interface AppScreen {
     data object Networks : AppScreen
+    data object Analyzer : AppScreen
+    data object Tools : AppScreen
     data class NetworkDetail(val networkId: String) : AppScreen
     data class DeviceDetail(val ip: String) : AppScreen
 }
