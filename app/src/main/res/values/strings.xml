@@ -1,0 +1,23 @@
+<resources>
+    <string name="app_name">Network Detector</string>
+    <string name="tagline">Live WLAN &amp; Port Inspector</string>
+    <string name="scan_now">Scan Now</string>
+    <string name="scanning">Scanning…</string>
+    <string name="stop_scan">Stop</string>
+    <string name="permission_title">Wi-Fi Scan Permission Needed</string>
+    <string name="permission_body">Grant Location and Nearby Wi-Fi access so Network Detector can read nearby WLAN names, signal strength, and active subnet details.</string>
+    <string name="grant_permission">Grant Access</string>
+    <string name="open_wifi_settings">Open Wi-Fi Settings</string>
+    <string name="connected_badge">CONNECTED</string>
+    <string name="available_networks">Available Networks</string>
+    <string name="connected_devices">Connected Devices</string>
+    <string name="visible_ports">Visible Ports</string>
+    <string name="quick_scan">Quick Scan</string>
+    <string name="deep_scan">Deep Scan</string>
+    <string name="open_ports">Open Ports</string>
+    <string name="advertised_services">mDNS Services</string>
+    <string name="custom_port_check">Check Custom Port</string>
+    <string name="no_open_ports">No open TCP ports detected in the scanned range.</string>
+    <string name="no_services">No mDNS/Bonjour services advertised by this host.</string>
+    <string name="unconnected_notice">Connect to this Wi-Fi network to enumerate connected devices and scan TCP ports on its local subnet.</string>
+</resources>

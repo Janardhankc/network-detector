@@ -1,0 +1,6 @@
+{
+  "name": "Network Detector",
+  "description": "Scan nearby Wi-Fi networks, discover connected LAN devices, and inspect open ports and services.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
