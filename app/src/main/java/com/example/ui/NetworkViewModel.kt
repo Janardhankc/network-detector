@@ -5,16 +5,23 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ActiveConnectionInfo
 import com.example.data.AdvertisedService
+import com.example.data.AlertSeverity
 import com.example.data.AppScreen
 import com.example.data.DeviceRegistry
 import com.example.data.DiagnosticsEngine
 import com.example.data.DnsLookupResult
+import com.example.data.LanChatEngine
+import com.example.data.LanChatMessage
+import com.example.data.LanMessageType
+import com.example.data.NetworkAlertEvent
+import com.example.data.NetworkAlertNotifier
 import com.example.data.NetworkDevice
 import com.example.data.NetworkFilter
 import com.example.data.OpenPortInfo
 import com.example.data.OuiVendorLookup
 import com.example.data.PingSummary
 import com.example.data.PortCatalog
+import com.example.data.PortRisk
 import com.example.data.SavedSpeedTest
 import com.example.data.SpeedTestEngine
 import com.example.data.SpeedTestState
@@ -62,7 +69,15 @@ data class NetworkUiState(
     val dnsResult: DnsLookupResult? = null,
     // Wake-on-LAN state
     val isSendingWol: Boolean = false,
-    val wolResultMessage: String? = null
+    val wolResultMessage: String? = null,
+    // Alerts state
+    val alertsEnabled: Boolean = true,
+    val alertEvents: List<NetworkAlertEvent> = emptyList(),
+    // LAN Chat state
+    val chatMessages: List<LanChatMessage> = emptyList(),
+    val chatTargetIp: String = "BROADCAST",
+    val chatErrorMessage: String? = null,
+    val requestedToolsTabName: String? = null
 ) {
     val filteredNetworks: List<WifiNetworkInfo>
         get() = when (selectedFilter) {
@@ -98,22 +113,122 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     private val subnetScanner = SubnetDeviceScanner(application)
     private val registry = DeviceRegistry(application)
     private val speedTestEngine = SpeedTestEngine()
+    private val alertNotifier = NetworkAlertNotifier(application)
+    private val lanChatEngine = LanChatEngine()
 
     private val _uiState = MutableStateFlow(
         NetworkUiState(lastSpeedTest = registry.loadLastSpeedTest())
     )
     val uiState: StateFlow<NetworkUiState> = _uiState.asStateFlow()
 
+    private val notifiedAlertKeys = mutableSetOf<String>()
+
     private var subnetScanJob: Job? = null
     private var portScanJob: Job? = null
     private var wifiObserveJob: Job? = null
     private var speedJob: Job? = null
     private var diagJob: Job? = null
+    private var chatListenJob: Job? = null
 
     init {
         wifiObserveJob = viewModelScope.launch {
             wifiScanner.observeScanComplete().collect {
                 refreshWifiResults(markComplete = true)
+            }
+        }
+        chatListenJob = viewModelScope.launch {
+            lanChatEngine.startListening(
+                localIpProvider = { _uiState.value.activeConnection?.localIp.orEmpty() },
+                onMessageReceived = { msg ->
+                    _uiState.update { state ->
+                        val updated = (state.chatMessages + msg).takeLast(100)
+                        state.copy(chatMessages = updated)
+                    }
+                    if (msg.type == LanMessageType.ALERT) {
+                        recordAndNotifyAlert(
+                            NetworkAlertEvent(
+                                id = "chat_alert_${msg.id}",
+                                title = "LAN Alert from ${msg.senderName}",
+                                message = "${msg.text} (${msg.senderIp})",
+                                severity = AlertSeverity.CRITICAL,
+                                sourceIp = msg.senderIp
+                            )
+                        )
+                    } else if (_uiState.value.alertsEnabled) {
+                        recordAndNotifyAlert(
+                            NetworkAlertEvent(
+                                id = "chat_msg_${msg.id}",
+                                title = "LAN Message from ${msg.senderName}",
+                                message = msg.text,
+                                severity = AlertSeverity.INFO,
+                                sourceIp = msg.senderIp
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    private fun recordAndNotifyAlert(event: NetworkAlertEvent) {
+        if (!notifiedAlertKeys.add(event.id)) return
+        _uiState.update { state ->
+            state.copy(alertEvents = (listOf(event) + state.alertEvents).take(50))
+        }
+        if (_uiState.value.alertsEnabled) {
+            alertNotifier.postNotification(event)
+        }
+    }
+
+    fun toggleAlertsEnabled() {
+        _uiState.update { it.copy(alertsEnabled = !it.alertsEnabled) }
+    }
+
+    fun clearAlerts() {
+        notifiedAlertKeys.clear()
+        _uiState.update { it.copy(alertEvents = emptyList()) }
+    }
+
+    fun consumeRequestedToolsTab() {
+        _uiState.update { it.copy(requestedToolsTabName = null) }
+    }
+
+    fun openLanChatForHost(ip: String) {
+        _uiState.update {
+            it.copy(
+                chatTargetIp = ip,
+                currentScreen = AppScreen.Tools,
+                backStack = emptyList(),
+                requestedToolsTabName = "CHAT"
+            )
+        }
+    }
+
+    fun setChatTargetIp(targetIp: String) {
+        _uiState.update { it.copy(chatTargetIp = targetIp, chatErrorMessage = null) }
+    }
+
+    fun sendLanChat(text: String, type: LanMessageType) {
+        viewModelScope.launch {
+            val active = _uiState.value.activeConnection
+            val target = _uiState.value.chatTargetIp
+            val broadcast = DiagnosticsEngine.computeBroadcastAddress(active)
+            val result = lanChatEngine.sendMessage(
+                text = text,
+                type = type,
+                targetIp = target,
+                broadcastIp = broadcast,
+                localIp = active?.localIp ?: "Local"
+            )
+            result.onSuccess { msg ->
+                _uiState.update { state ->
+                    state.copy(
+                        chatMessages = (state.chatMessages + msg).takeLast(100),
+                        chatErrorMessage = null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(chatErrorMessage = err.message ?: "Failed to send message.") }
             }
         }
     }
@@ -232,7 +347,8 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                 backStack = emptyList(),
                 pingSummary = null,
                 tracerouteHops = emptyList(),
-                dnsResult = null
+                dnsResult = null,
+                requestedToolsTabName = "DIAGNOSTICS"
             )
         }
         runPing(host)
@@ -262,12 +378,39 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         val wasSeen = registry.wasSeenBefore(device.ip, device.macHint)
         registry.markSeen(device.ip, device.macHint)
         val isNew = !device.isLocalDevice && !device.isGateway && !isTrusted && !wasSeen
-        return device.copy(
+        val enriched = device.copy(
             vendor = vendor,
             customLabel = customLabel,
             isTrusted = isTrusted,
             isNewDevice = isNew
         )
+        if (isNew) {
+            recordAndNotifyAlert(
+                NetworkAlertEvent(
+                    id = "new_dev_${device.ip}",
+                    title = "New Device on Network",
+                    message = "${enriched.effectiveName} (${device.ip}) joined the Wi-Fi subnet.",
+                    severity = AlertSeverity.WARNING,
+                    sourceIp = device.ip
+                )
+            )
+        }
+        return enriched
+    }
+
+    private fun checkRiskyPortAlert(ip: String, portInfo: OpenPortInfo) {
+        if (portInfo.risk == PortRisk.CRITICAL) {
+            val devName = _uiState.value.devices.firstOrNull { it.ip == ip }?.effectiveName ?: ip
+            recordAndNotifyAlert(
+                NetworkAlertEvent(
+                    id = "risky_port_${ip}_${portInfo.port}",
+                    title = "Critical Open Port Detected",
+                    message = "$devName ($ip) exposes port ${portInfo.port} (${portInfo.serviceName}). ${portInfo.advice}",
+                    severity = AlertSeverity.CRITICAL,
+                    sourceIp = ip
+                )
+            )
+        }
     }
 
     fun renameDevice(ip: String, newLabel: String) {
@@ -328,7 +471,9 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                         }
                     },
                     onDeviceFound = { device ->
-                        mergeDiscoveredDevice(enrichDevice(device))
+                        val enriched = enrichDevice(device)
+                        mergeDiscoveredDevice(enriched)
+                        enriched.openPorts.forEach { p -> checkRiskyPortAlert(enriched.ip, p) }
                     }
                 )
             } finally {
@@ -469,6 +614,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
                     },
                     onPortFound = { portInfo ->
                         addPortToDevice(ip, portInfo)
+                        checkRiskyPortAlert(ip, portInfo)
                     }
                 )
                 _uiState.update { state ->
@@ -524,6 +670,7 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
             val result = subnetScanner.checkSinglePort(ip, portNum)
             if (result != null) {
                 addPortToDevice(ip, result)
+                checkRiskyPortAlert(ip, result)
                 _uiState.update {
                     it.copy(
                         isCheckingCustomPort = false,
@@ -541,7 +688,6 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Speed Test ---
     fun runSpeedTest() {
         speedJob?.cancel()
         speedJob = viewModelScope.launch {
@@ -555,7 +701,6 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Diagnostics ---
     fun updateDiagTarget(target: String) {
         _uiState.update { it.copy(diagTarget = target) }
     }
@@ -605,7 +750,6 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Wake-on-LAN ---
     fun sendWakeOnLan(mac: String) {
         viewModelScope.launch {
             _uiState.update { it.copy(isSendingWol = true, wolResultMessage = null) }
@@ -620,7 +764,6 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    // --- Report Export ---
     fun buildTextReport(): String {
         val s = _uiState.value
         return DiagnosticsEngine.buildTextReport(s.activeConnection, s.networks, s.devices, s.lastSpeedTest)
@@ -633,11 +776,13 @@ class NetworkViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         super.onCleared()
         subnetScanner.stopMdnsDiscovery()
+        lanChatEngine.stopListening()
         subnetScanJob?.cancel()
         portScanJob?.cancel()
         wifiObserveJob?.cancel()
         speedJob?.cancel()
         diagJob?.cancel()
+        chatListenJob?.cancel()
     }
 
     private fun ipSortKey(ip: String): Int {

@@ -187,19 +187,28 @@ class SubnetDeviceScanner(private val context: Context) {
                         services = listOf(adv),
                         hostname = serverHeader
                     )
-                    val displayName = serverHeader
-                        ?.substringBefore("/")
-                        ?.replace("_", " ")
-                        ?.trim()
-                        ?.takeIf { it.isNotBlank() }
-                        ?: "UPnP ${ip.substringAfterLast(".")}"
+                    val xmlIdentity = DeviceNameResolver.fetchSsdpXmlIdentity(locHeader)
+                    val combinedModel = listOfNotNull(xmlIdentity?.manufacturer, xmlIdentity?.modelName)
+                        .distinct()
+                        .joinToString(" ")
+                        .takeIf { it.isNotBlank() }
+
+                    val displayName = xmlIdentity?.friendlyName
+                        ?: combinedModel
+                        ?: serverHeader
+                            ?.substringBefore("/")
+                            ?.replace("_", " ")
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                        ?: "UPnP Host ${ip.substringAfterLast(".")}"
 
                     onDeviceFound(
                         NetworkDevice(
                             ip = ip,
                             displayName = displayName,
-                            hostname = serverHeader,
+                            hostname = combinedModel ?: serverHeader,
                             macHint = "Protected by Android",
+                            vendor = xmlIdentity?.manufacturer,
                             deviceType = deviceType,
                             isGateway = false,
                             isLocalDevice = false,
@@ -422,32 +431,46 @@ class SubnetDeviceScanner(private val context: Context) {
             }
         }
 
-        val rawHost = runCatching {
+        val reverseDns = runCatching {
             val addr = InetAddress.getByName(ip)
             addr.canonicalHostName.takeIf { !it.isNullOrBlank() && it != ip }
         }.getOrNull()
+
+        // Try NetBIOS name query (Windows/Samba/NAS) if reverse DNS didn't return a name
+        val netBiosName = if (reverseDns == null) DeviceNameResolver.queryNetBiosName(ip) else null
+
+        // If device exposes a web port and still has no name, peek HTTP <title> / Server header
+        val httpTitle = if (reverseDns == null && netBiosName == null) {
+            val webPort = openPorts.firstOrNull { it.port in listOf(80, 8080, 81, 8000, 8008) }?.port
+            webPort?.let { DeviceNameResolver.peekHttpTitle(ip, it) }
+        } else null
+
+        val bestHost = reverseDns ?: netBiosName ?: httpTitle
+        val vendor = OuiVendorLookup.lookup(knownMac)
 
         val inferredType = inferDeviceType(
             isGateway = isGateway,
             isLocal = false,
             ports = openPorts.map { it.port },
             services = mdnsServices,
-            hostname = rawHost
+            hostname = bestHost
         )
 
         val displayName = resolveFriendlyName(
             ip = ip,
             isGateway = isGateway,
-            hostname = rawHost,
+            hostname = bestHost,
             services = mdnsServices,
-            deviceType = inferredType
+            deviceType = inferredType,
+            vendor = vendor
         )
 
         return NetworkDevice(
             ip = ip,
             displayName = displayName,
-            hostname = rawHost,
+            hostname = bestHost,
             macHint = knownMac ?: "Protected by Android",
+            vendor = vendor,
             deviceType = inferredType,
             isGateway = isGateway,
             isLocalDevice = false,
@@ -661,13 +684,22 @@ class SubnetDeviceScanner(private val context: Context) {
             isGateway: Boolean,
             hostname: String?,
             services: List<AdvertisedService>,
-            deviceType: DeviceType
+            deviceType: DeviceType,
+            vendor: String? = null
         ): String {
-            if (isGateway) return hostname?.substringBefore(".") ?: "Wi-Fi Router / Gateway"
-            val mdnsName = services.firstOrNull { it.serviceName.isNotBlank() }?.serviceName
-            if (!mdnsName.isNullOrBlank()) return mdnsName
+            val mdnsBest = DeviceNameResolver.extractMdnsBestName(services)
+            if (isGateway) {
+                return hostname?.substringBefore(".")
+                    ?: mdnsBest
+                    ?: vendor?.let { "$it Router" }
+                    ?: "Wi-Fi Router / Gateway"
+            }
+            if (!mdnsBest.isNullOrBlank()) return mdnsBest
             if (!hostname.isNullOrBlank() && hostname != ip) {
                 return hostname.substringBefore(".").replace("-", " ").replaceFirstChar { it.uppercase() }
+            }
+            if (!vendor.isNullOrBlank() && !vendor.startsWith("Private")) {
+                return "$vendor ${if (deviceType == DeviceType.UNKNOWN) "Device" else deviceType.label}"
             }
             return when (deviceType) {
                 DeviceType.PRINTER -> "Network Printer"
@@ -676,7 +708,7 @@ class SubnetDeviceScanner(private val context: Context) {
                 DeviceType.SERVER -> "Local Server"
                 DeviceType.COMPUTER -> "Workstation / Host"
                 DeviceType.PHONE -> "Mobile Device"
-                else -> "Device ${ip.substringAfterLast(".")}"
+                else -> "Private Device .${ip.substringAfterLast(".")}"
             }
         }
     }

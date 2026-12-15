@@ -102,7 +102,18 @@ object OuiVendorLookup {
         "001882" to "Huawei", "00259E" to "Huawei", "283152" to "Huawei",
         "001788" to "Philips Hue", "ECB5FA" to "Philips Hue",
         "00E04C" to "Realtek", "001422" to "Dell", "002170" to "Dell",
-        "0017F2" to "Apple", "64200C" to "Apple", "90B21F" to "Apple"
+        "0017F2" to "Apple", "64200C" to "Apple", "90B21F" to "Apple",
+        // OnePlus / Oppo / Realme / Vivo / Motorola / Lenovo
+        "C0EEFB" to "OnePlus", "94652D" to "OnePlus", "A0B4A5" to "OnePlus",
+        "64A2F9" to "OnePlus", "AC3743" to "OnePlus",
+        "0004BD" to "Motorola", "0012C9" to "Motorola", "1430C6" to "Motorola",
+        "3880DF" to "Motorola", "9068C3" to "Motorola",
+        "0016D3" to "Oppo", "1C77F6" to "Oppo", "2C5BB8" to "Oppo",
+        "7451BA" to "Oppo", "A45046" to "Oppo",
+        "046273" to "Vivo", "28E31F" to "Vivo", "58D9D5" to "Vivo",
+        "8C7967" to "Realme", "D07AB5" to "Realme",
+        "0012FE" to "Lenovo", "0021CC" to "Lenovo", "507B9D" to "Lenovo",
+        "606C66" to "Lenovo", "C85B76" to "Lenovo"
     )
 
     fun lookup(macAddress: String?): String? {

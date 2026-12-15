@@ -626,6 +626,14 @@ private fun DeviceIdentityCard(
                 },
                 ElectricBlue
             )
+            if (!device.isLocalDevice && device.hostname.isNullOrBlank() && device.vendor.isNullOrBlank() && device.services.isEmpty()) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Modern Android/iOS phones hide model names and randomize MAC addresses on Wi-Fi for privacy. Tap the edit icon above to assign a custom name.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextTertiary
+                )
+            }
         }
     }
 }

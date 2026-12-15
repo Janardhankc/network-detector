@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
                     add(Manifest.permission.ACCESS_COARSE_LOCATION)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         add(Manifest.permission.NEARBY_WIFI_DEVICES)
+                        add(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }.toTypedArray()
 
@@ -233,6 +234,11 @@ class MainActivity : ComponentActivity() {
                                 AppScreen.Tools -> {
                                     ToolsScreen(
                                         state = state,
+                                        onConsumeRequestedTab = viewModel::consumeRequestedToolsTab,
+                                        onToggleAlerts = viewModel::toggleAlertsEnabled,
+                                        onClearAlerts = viewModel::clearAlerts,
+                                        onSetChatTarget = viewModel::setChatTargetIp,
+                                        onSendLanChat = viewModel::sendLanChat,
                                         onRunSpeedTest = viewModel::runSpeedTest,
                                         onUpdateDiagTarget = viewModel::updateDiagTarget,
                                         onRunPing = viewModel::runPing,
